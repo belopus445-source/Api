@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+from collections import Counter
 import sys
 import threading
 import tkinter as tk
@@ -68,7 +69,7 @@ async ([path, maxBytes]) => {
 """
 
 _FETCH_MANY = r"""
-async ([ids, maxResponseBytes, maxTotalBytes]) => {
+async ([chats, maxResponseBytes, maxTotalBytes]) => {
   const stored = localStorage.getItem('flutter.ACCESS_TOKEN_KEY');
   if (!stored) return {error: 'not_logged_in', results: {}};
   let token = stored;
@@ -80,26 +81,35 @@ async ([ids, maxResponseBytes, maxTotalBytes]) => {
   let cursor = 0;
   let totalBytes = 0;
   async function worker() {
-    while (cursor < ids.length) {
+    while (cursor < chats.length) {
       const index = cursor++;
-      const id = ids[index];
-      try {
-        const response = await fetch(`https://api.masked.love/messenger/chat/${encodeURIComponent(id)}/history`, {
-          method: 'GET', credentials: 'include',
-          headers: {Authorization: authorization, Accept: 'application/json'}
-        });
-        const text = await response.text();
-        const bytes = new TextEncoder().encode(text).length;
-        if (bytes > maxResponseBytes || totalBytes + bytes > maxTotalBytes) {
-          results[id] = {status: 413, text: ''};
-        } else {
+      const chat = chats[index];
+      const candidates = [...new Set([chat.id, chat.externalId].filter(Boolean).map(String))];
+      if (!candidates.length) continue;
+      for (const lookupId of candidates) {
+        try {
+          const response = await fetch(`https://api.masked.love/messenger/chat/${encodeURIComponent(lookupId)}/history`, {
+            method: 'GET', credentials: 'include',
+            headers: {Authorization: authorization, Accept: 'application/json'}
+          });
+          const text = await response.text();
+          const bytes = new TextEncoder().encode(text).length;
+          if (bytes > maxResponseBytes || totalBytes + bytes > maxTotalBytes) {
+            results[chat.id] = {status: 413, text: ''};
+            break;
+          }
           totalBytes += bytes;
-          results[id] = {status: response.status, text};
+          if (response.status === 404 && candidates.length > 1 && lookupId !== candidates[candidates.length - 1]) continue;
+          results[chat.id] = {status: response.status, text, lookupId};
+          break;
+        } catch (_) {
+          results[chat.id] = {status: 0, text: ''};
+          break;
         }
-      } catch (_) { results[id] = {status: 0, text: ''}; }
+      }
     }
   }
-  await Promise.all(Array.from({length: Math.min(4, ids.length)}, () => worker()));
+  await Promise.all(Array.from({length: Math.min(4, chats.length)}, () => worker()));
   return {results};
 }
 """
@@ -166,21 +176,33 @@ class BrowserWorker(threading.Thread):
             raw_chats = find_array(chat_payload, "chats")
             if not raw_chats and isinstance(chat_payload, list):
                 raw_chats = chat_payload
-            ids = []
+            requests = []
             for chat in raw_chats[:MAX_CHATS]:
-                if isinstance(chat, dict):
-                    chat_id = chat.get("id", chat.get("externalId"))
-                    if chat_id is not None and str(chat_id).isdecimal() and len(str(chat_id)) <= 64:
-                        ids.append(str(chat_id))
-            history_result = self.page.evaluate(_FETCH_MANY, [ids, MAX_HISTORY_RESPONSE_BYTES, MAX_TOTAL_HISTORY_BYTES])
+                if not isinstance(chat, dict):
+                    continue
+                chat_id = chat.get("id", chat.get("externalId"))
+                external_id = chat.get("externalId")
+                if chat_id is None or not str(chat_id).isdecimal() or len(str(chat_id)) > 64:
+                    continue
+                request = {"id": str(chat_id)}
+                if external_id is not None and str(external_id).isdecimal() and len(str(external_id)) <= 64:
+                    request["externalId"] = str(external_id)
+                requests.append(request)
+            history_result = self.page.evaluate(_FETCH_MANY, [requests, MAX_HISTORY_RESPONSE_BYTES, MAX_TOTAL_HISTORY_BYTES])
             if history_result.get("error"):
                 self.events.put(("status", "Войди в Masked Love в открытом браузере, затем нажми «Обновить»."))
                 return
-            histories = history_result.get("results", {})
+            history_records = history_result.get("results", {})
+            histories = {
+                chat_id: (record.get("status", 0), record.get("text", ""))
+                for chat_id, record in history_records.items()
+            }
             parsed, unknown = parse_incoming_chats(chats_response["text"], histories)
-            failed = sum(1 for status, _text in histories.values() if status != 200)
+            status_counts = Counter(str(record.get("status", 0)) for record in history_records.values()
+                                    if record.get("status") != 200)
+            failure_summary = ", ".join(f"{status}×{count}" for status, count in sorted(status_counts.items()))
             has_more = bool(chat_payload.get("hasMore")) if isinstance(chat_payload, dict) else False
-            self.events.put(("chats", (parsed, unknown, len(ids), failed, has_more)))
+            self.events.put(("chats", (parsed, unknown, len(requests), failure_summary, has_more)))
         except Exception as error:
             self.events.put(("error", f"Не удалось обновить чаты: {type(error).__name__}: {error}"))
 
@@ -303,11 +325,11 @@ class MaskedLoveDesk:
             elif kind == "error":
                 self.status.set(payload)
             elif kind == "chats":
-                self.chats, unknown, checked, failed, has_more = payload
+                self.chats, unknown, checked, failures, has_more = payload
                 self._render_chats()
-                more_note = "; у списка есть следующая страница" if has_more else ""
-                failure_note = f"; не загружено историй: {failed}" if failed else ""
-                self.status.set(f"Входящих: {len(self.chats)} из {checked}; направление неизвестно: {unknown}{failure_note}{more_note}.")
+                more_note = "; есть следующая страница" if has_more else ""
+                failure_note = f"; ошибки историй {failures}" if failures else ""
+                self.status.set(f"Входящих: {len(self.chats)}/{checked}; неизвестно: {unknown}{failure_note}{more_note}.")
             elif kind == "prepared":
                 self.root.clipboard_clear()
                 self.root.clipboard_append(payload)
