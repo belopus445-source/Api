@@ -1,27 +1,31 @@
-# Masked Love session launcher
+# Masked Love desktop tools
 
-A small C++17 launcher that opens the site in a dedicated Chrome/Chromium/Edge profile. Sign in in the browser window; browser-managed cookies and site storage remain in that profile for later launches. The program does not export cookies or write session tokens as a portable file.
+The Windows desktop app opens Masked Love in a dedicated Edge/Chrome profile and provides an incoming-chat view, message history, saved reply phrases, and a free-text reply draft. Sign in manually in the browser window, then press **Обновить**. The app displays chats whose newest message has `isMine == false`.
 
-## Build
+## What the desktop app does
 
-Linux (GCC or Clang):
+- Reads the chat list and histories through the already-open browser page. The access token stays in that page's JavaScript context; the app never saves or exports the token.
+- Displays the first chat-list response (up to 100 entries) and reports when the API says more pages exist. The next-page request shape was not present in the supplied schema, so this build does not fetch later pages.
+- Opens the selected conversation on Masked Love and copies a selected saved phrase or typed reply to the clipboard. Check the recipient and send with the site's own send control.
+- Leaves chat deletion to the site's own interface; a delete endpoint/request was not included in the supplied schema.
+- Saves reply phrases as JSON under `%LOCALAPPDATA%\MaskedLoveSession\phrases.json`. Login state stays in `%LOCALAPPDATA%\MaskedLoveSession\BrowserProfile` and is managed by the browser.
 
-```sh
-g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Wconversion -Wshadow src/main.cpp -o masked-love-session
-./masked-love-session
-```
+Keep the browser profile private. Anyone with access to it may be able to use the signed-in account. Sign out on the site to end the session; close the browser before removing the profile folder.
 
-Windows (Visual Studio Developer Command Prompt):
+## Download the Windows build
+
+The `Build Windows app` GitHub Actions workflow uploads `MaskedLoveDesk.exe` and the small `masked-love-session.exe` launcher as the `masked-love-tools-windows-x64` artifact. Download it from the latest successful Actions run. Microsoft Edge or Google Chrome must already be installed.
+
+## Build locally
+
+Windows, Python 3.12 and Visual Studio C++ Build Tools:
 
 ```bat
-cl /std:c++17 /O2 /W4 /permissive- src\main.cpp /Fe:masked-love-session.exe
-masked-love-session.exe
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+pyinstaller --noconfirm --clean --onefile --windowed --name MaskedLoveDesk --collect-all playwright src\maskedlove_app.py
+cmake -S . -B build -A x64
+cmake --build build --config Release --parallel
 ```
 
-The default address is `https://masked.love/`. Pass the exact site URL as the first argument if its address differs:
-
-```sh
-./masked-love-session https://example.com/
-```
-
-The browser profile is stored at `%LOCALAPPDATA%\MaskedLoveSession\BrowserProfile` on Windows, or `$XDG_DATA_HOME/masked-love-session/browser-profile` (fallback: `~/.local/share/masked-love-session/browser-profile`) on Linux. Keep that folder private: anyone who can use the profile may be able to access the signed-in account. To sign out, sign out on the site in the launched browser; to fully remove the local session, close the browser and remove that profile folder.
+The app uses Playwright to drive the installed browser; *Playwright does not bundle a browser in this build, so install Edge or Chrome separately.*
