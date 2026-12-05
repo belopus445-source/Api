@@ -1,0 +1,29 @@
+name: Build Windows app
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Configure x64 Release build
+        run: cmake -S . -B build -A x64
+
+      - name: Compile
+        run: cmake --build build --config Release --parallel
+
+      - name: Publish executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: masked-love-session-windows-x64
+          path: build/Release/masked-love-session.exe
+          if-no-files-found: error
+          retention-days: 14

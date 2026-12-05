@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.16)
+project(masked_love_session LANGUAGES CXX)
+
+add_executable(masked-love-session src/main.cpp)
+target_compile_features(masked-love-session PRIVATE cxx_std_17)
+if(MSVC)
+    target_compile_options(masked-love-session PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(masked-love-session PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
+endif()
